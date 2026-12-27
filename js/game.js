@@ -817,6 +817,14 @@
       }
       if (sy <= curY + 2.4 && sy > bestY) bestY = sy;
     }
+    // Real 3D GLB map terrain height under player/car feet!
+    if (typeof _activeCustomTrackRoot !== 'undefined' && _activeCustomTrackRoot) {
+      if (Math.hypot(x - _lastFloorCache.x, z - _lastFloorCache.z) > 0.35) {
+        const my = sampleCustomMapGroundY(x, z, curY + 7.5);
+        _lastFloorCache = { x, z, y: (my !== null ? my : 0) };
+      }
+      if (_lastFloorCache.y > bestY && _lastFloorCache.y <= curY + 5.5) bestY = _lastFloorCache.y;
+    }
     return bestY;
   }
 
@@ -874,6 +882,7 @@
         }
       }
     }
+    if (typeof resolveCustomMapWallRays === 'function' && resolveCustomMapWallRays(pos, radius)) hit = true;
     return hit;
   }
 
@@ -1548,7 +1557,7 @@
     state.activeSlot = idx; state.reloading = false; state.scoping = false;
     $('sniper-scope').style.display = 'none'; $('scope-ring').style.display = 'none'; $('scope-info').style.display = 'none';
     const isSword = idx === 0;
-    if (!isSword) rebuildPlayerGun(GUN_DEFS[idx-1]);
+    if (!isSword && !_active3DWeaponId) rebuildPlayerGun(GUN_DEFS[idx-1]);
     playerMesh.userData.swordObj.visible = isSword; playerMesh.userData.gunObj.visible = !isSword;
     fpSword.visible = isSword; fpGun.visible = !isSword;
     $('t-fire').textContent = isSword ? '⚔️' : '🔥';
@@ -2661,7 +2670,7 @@
         pc.mesh.rotation.y = pc.rotY;
         pc.wheels.forEach(w => w.rotation.x += chaseSpd * dt * 0.45);
       } else {
-        if (Math.random() < 0.05) { damagePlayer(4); state.shake = Math.min(0.6, state.shake + 0.16); }
+        if (Math.random() < 0.012 && !state.currentCar) { damagePlayer(2); state.shake = Math.min(0.4, state.shake + 0.08); }
       }
     });
     // Police lightbar flashing
@@ -2729,11 +2738,19 @@
       } else {
         if (dist > 16 && dist < 72 && Math.abs(e.mesh.position.y - state.playerPos.y) < 4) { e.mesh.position.addScaledVector(toP, e.speed*dt); resolveWallCollisions(e.mesh.position, 0.85); }
         e.fireCd -= dt;
-        if (dist < 54 && e.fireCd<=0) {
-          e.fireCd=1.5; const orig=e.mesh.position.clone().add(new THREE.Vector3(0,1.9,0)), dir=state.playerPos.clone().add(new THREE.Vector3(0,1.6,0)).sub(orig).normalize();
-          spawnTracer(orig, orig.clone().addScaledVector(dir,26), 0xff5252);
-          const pm = new THREE.Mesh(new THREE.BoxGeometry(0.2,0.2,0.8), new THREE.MeshBasicMaterial({color:0xff3b5c})); pm.position.copy(orig); pm.lookAt(orig.clone().add(dir)); scene.add(pm);
-          projectiles.push({ mesh:pm, pos:orig, dir, speed:38, dmg:7, life:1.5, fromEnemy:true });
+        if (dist < 40 && e.fireCd<=0) {
+          const orig = e.mesh.position.clone().add(new THREE.Vector3(0,1.9,0));
+          const targetP = state.playerPos.clone().add(new THREE.Vector3(0,1.5,0));
+          const blocked = (typeof lineHitsWall === 'function') && lineHitsWall(orig, targetP);
+          if (!blocked) {
+            e.fireCd = 2.6;
+            const dir = targetP.sub(orig).normalize();
+            spawnTracer(orig, orig.clone().addScaledVector(dir, Math.min(dist, 28)), 0xff5252);
+            const pm = new THREE.Mesh(new THREE.BoxGeometry(0.18,0.18,0.75), new THREE.MeshBasicMaterial({color:0xff3b5c})); pm.position.copy(orig); pm.lookAt(orig.clone().add(dir)); scene.add(pm);
+            projectiles.push({ mesh:pm, pos:orig, dir, speed:34, dmg:4, life:1.3, fromEnemy:true });
+          } else {
+            e.fireCd = 0.8;
+          }
         }
       }
       e.walkPhase += dt*8.5; e.mesh.userData.legLPivot.rotation.x=Math.sin(e.walkPhase)*0.45; e.mesh.userData.legRPivot.rotation.x=-Math.sin(e.walkPhase)*0.45;
@@ -2742,7 +2759,7 @@
 
     for (let i=projectiles.length-1;i>=0;i--) {
       const p=projectiles[i]; p.life-=dt; p.pos.addScaledVector(p.dir, p.speed*dt); p.mesh.position.copy(p.pos); let rem=p.life<=0;
-      if(!rem && p.fromEnemy) { if(p.pos.distanceTo(state.playerPos.clone().add(new THREE.Vector3(0,1.5,0)))<(state.currentCar?3.2:1.3)){damagePlayer(p.dmg); rem=true;} }
+      if(!rem && p.fromEnemy) { if(pointInsideWall(p.pos.x,p.pos.y,p.pos.z,0.15)){rem=true;} else if(p.pos.distanceTo(state.playerPos.clone().add(new THREE.Vector3(0,1.5,0)))<(state.currentCar?3.2:1.3)){damagePlayer(p.dmg); rem=true;} }
       else if(!rem && p.explosive) {
         if(p.pos.y<=0.2 || pointInsideWall(p.pos.x,p.pos.y,p.pos.z,0.2)){triggerExplosion(p.pos,16,p.dmg); rem=true;}
         else for(const e of enemies) if(p.pos.distanceTo(e.mesh.position.clone().add(new THREE.Vector3(0,1.6,0)))<2.2){triggerExplosion(p.pos,16,p.dmg); rem=true; break;}
@@ -2945,7 +2962,7 @@
     const ry = autoDrive ? state.playerYaw : Math.PI;
     if (item.file) {
       showToast(`⏳ جاري تحميل ${item.name}...`);
-      fetch(item.file)
+      fetch(encodeURI(item.file))
         .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.arrayBuffer(); })
         .then(buf => loadGLBCarFromBuffer(buf, item.name, sx, sz, ry, autoDrive, item))
         .catch(e => { console.warn('GLB fetch error:', item.file, e); showToast('⚠️ تعذّر تحميل ' + item.name); });
@@ -2963,8 +2980,11 @@
   }
 
   function loadEmbeddedRealCars() {
-    [0, 9, 15].forEach(idx => {
-      if (EMBEDDED_GLB_CARS[idx]) spawnLazyGLBCar(idx, false);
+    // Load 6 iconic supercars immediately (Veneno, GT-R, McLaren P1, BMW M4 CSL, Chiron 300+, Porsche 992 GT3 R!)
+    [0, 9, 15, 17, 20, 25].forEach((idx, order) => {
+      setTimeout(() => {
+        if (EMBEDDED_GLB_CARS[idx]) spawnLazyGLBCar(idx, false);
+      }, order * 350);
     });
   }
 
@@ -3375,6 +3395,63 @@
   let _activeCustomTrackId = 'mega_gp';
   let _activeTrackLoading = false;
 
+
+  // =========================================================================
+  // V17.0 — REAL 3D TERRAIN RAYCASTING & HORIZONTAL WALL COLLISION FOR ALL GLB MAPS!
+  // =========================================================================
+  let _activeCustomTrackRoot = null;
+  let _activeCustomTrackCenter = { x: 0, z: 0 };
+  let _activeCustomTrackRadius = 0;
+  let _activeCustomTrackMeshes = [];
+  const _mapRay = new THREE.Raycaster();
+  const _downVec = new THREE.Vector3(0, -1, 0);
+  const _rayOrigin = new THREE.Vector3();
+  const _horizDirs = [
+    new THREE.Vector3(1, 0, 0), new THREE.Vector3(-1, 0, 0),
+    new THREE.Vector3(0, 0, 1), new THREE.Vector3(0, 0, -1)
+  ];
+  let _lastFloorCache = { x: 999999, z: 999999, y: 0 };
+
+  function sampleCustomMapGroundY(x, z, fromY = 250) {
+    if (!_activeCustomTrackRoot || _activeCustomTrackMeshes.length === 0) return null;
+    if (Math.hypot(x - _activeCustomTrackCenter.x, z - _activeCustomTrackCenter.z) > _activeCustomTrackRadius) return null;
+    _rayOrigin.set(x, fromY, z);
+    _mapRay.set(_rayOrigin, _downVec);
+    _mapRay.far = fromY + 120;
+    const hits = _mapRay.intersectObjects(_activeCustomTrackMeshes, false);
+    if (hits && hits.length > 0) {
+      // Pick highest surface at or reasonably near the player (never snap way above roofs unless teleporting!)
+      return hits[0].point.y;
+    }
+    return null;
+  }
+
+  function resolveCustomMapWallRays(pos, radius) {
+    if (!_activeCustomTrackRoot || _activeCustomTrackMeshes.length === 0) return false;
+    if (Math.hypot(pos.x - _activeCustomTrackCenter.x, pos.z - _activeCustomTrackCenter.z) > _activeCustomTrackRadius) return false;
+    let hitAny = false;
+    const rayY = pos.y + 1.35;
+    _mapRay.far = radius + 0.6;
+    for (let i = 0; i < _horizDirs.length; i++) {
+      const dir = _horizDirs[i];
+      _rayOrigin.set(pos.x, rayY, pos.z);
+      _mapRay.set(_rayOrigin, dir);
+      const hits = _mapRay.intersectObjects(_activeCustomTrackMeshes, false);
+      if (hits && hits.length > 0 && hits[0].distance < radius) {
+        // Ignore gentle ground slopes (normal pointing mostly upward)
+        if (hits[0].face && hits[0].face.normal) {
+          const n = hits[0].face.normal;
+          if (Math.abs(n.y) > 0.62) continue;
+        }
+        const push = (radius - hits[0].distance) + 0.05;
+        pos.x -= dir.x * push;
+        pos.z -= dir.z * push;
+        hitAny = true;
+      }
+    }
+    return hitAny;
+  }
+
   function clearCustomTrack() {
     if (_activeCustomTrackGrp) {
       scene.remove(_activeCustomTrackGrp);
@@ -3386,6 +3463,9 @@
         }
       });
       _activeCustomTrackGrp = null;
+    _activeCustomTrackRoot = null;
+    _activeCustomTrackMeshes = [];
+    _activeCustomTrackRadius = 0;
     }
     for (let i = wallColliders.length - 1; i >= 0; i--) {
       if (wallColliders[i].trackTag) wallColliders.splice(i, 1);
@@ -3410,7 +3490,8 @@
   }
 
   function teleportToPoint(tx, tz, rotY = Math.PI) {
-    const ty = getFloorHeight(tx, tz, 0) + 0.35;
+    const mapY = (typeof sampleCustomMapGroundY === 'function') ? sampleCustomMapGroundY(tx, tz, 400) : null;
+    const ty = (mapY !== null ? mapY : getFloorHeight(tx, tz, 0)) + 1.05;
     if (state.currentCar) {
       state.currentCar.mesh.position.set(tx, ty, tz);
       state.currentCar.rotY = rotY;
@@ -3469,11 +3550,42 @@
         const halfD = (b2.maxZ - b2.minZ) / 2 + 12;
 
         const grp = new THREE.Group();
-        root.position.set(tr.cx - cxMid, -b2.minY + 0.08, tr.cz - czMid);
+        const mapMeshes = [];
         root.traverse(obj => {
-          if (obj.isMesh) { obj.castShadow = false; obj.receiveShadow = false; }
+          if (obj.isMesh) {
+            obj.castShadow = false; obj.receiveShadow = false;
+            if (obj.material) {
+              const ms = Array.isArray(obj.material) ? obj.material : [obj.material];
+              ms.forEach(m => { if (m) m.side = THREE.DoubleSide; });
+            }
+            mapMeshes.push(obj);
+          }
         });
+        root.position.set(tr.cx - cxMid, -b2.minY, tr.cz - czMid);
         grp.add(root);
+        grp.updateMatrixWorld(true);
+
+        // Store for real-time 3D terrain raycasting & wall collisions!
+        _activeCustomTrackRoot = root;
+        _activeCustomTrackMeshes = mapMeshes;
+        _activeCustomTrackCenter = { x: tr.cx, z: tr.cz };
+        _activeCustomTrackRadius = Math.max(halfW, halfD) * 1.25;
+
+        // Sample 3x3 grid across playable center so the REAL ROAD/FLOOR sits flush at y = 0 (NOT ABOVE YOU!)
+        const sampleYs = [];
+        const spanSample = Math.min(halfW, halfD) * 0.35;
+        for (let sx = -1; sx <= 1; sx++) {
+          for (let sz = -1; sz <= 1; sz++) {
+            const sy = sampleCustomMapGroundY(tr.cx + sx * spanSample, tr.cz + sz * spanSample, 600);
+            if (sy !== null && Number.isFinite(sy)) sampleYs.push(sy);
+          }
+        }
+        if (sampleYs.length > 0) {
+          sampleYs.sort((a, b) => a - b);
+          const medianFloorY = sampleYs[Math.floor(sampleYs.length / 2)];
+          root.position.y -= medianFloorY;
+          grp.updateMatrixWorld(true);
+        }
 
         // Solid safety floor beneath the loaded 3D map (ZERO falling through!)
         const safetyFloorV16 = new THREE.Mesh(
@@ -3514,7 +3626,7 @@
         onArrayBuffer(bytes.buffer);
       } catch (e) { _activeTrackLoading = false; showToast('خطأ في فك بيانات المضمار'); }
     } else if (tr.file) {
-      fetch(tr.file)
+      fetch(encodeURI(tr.file))
         .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.arrayBuffer(); })
         .then(onArrayBuffer)
         .catch(e => {
@@ -4884,6 +4996,7 @@
           fpGun = fpClone;
           fpGun.visible = true;
           fpSword.visible = false;
+          if (typeof fpGroup !== 'undefined') fpGroup.visible = (state.viewMode === 1);
         }
         if (playerMesh && playerMesh.userData && playerMesh.userData.weaponMount) {
           playerMesh.userData.weaponMount.remove(playerMesh.userData.gunObj);
@@ -4905,18 +5018,25 @@
     if (loadedWeaponCache.has(weaponId)) { attach(loadedWeaponCache.get(weaponId)); return; }
     if (w.file) {
       showToast(`⏳ جاري تحميل سلاح ${w.name}...`);
-      fetch(w.file)
+      fetch(encodeURI(w.file))
         .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.arrayBuffer(); })
         .then(buf => gltfLoader.parse(buf, '', gltf => {
           const root = gltf.scene;
-          const b = computeTrueCarBounds(root);
+          const b = computeMapBounds(root);
           const span = Math.max(0.01, b.maxX - b.minX, b.maxY - b.minY, b.maxZ - b.minZ);
-          root.scale.setScalar(1.1 / span);
+          const targetSpan = w.cat && w.cat.includes('كاتانا') ? 1.85 : 1.15;
+          const sc = targetSpan / span;
+          root.scale.setScalar(sc);
+          const b2 = computeMapBounds(root);
+          const cx = (b2.minX + b2.maxX) / 2, cy = (b2.minY + b2.maxY) / 2, cz = (b2.minZ + b2.maxZ) / 2;
+          const wrap = new THREE.Group();
+          root.position.set(-cx, -cy, -cz);
           root.traverse(o => { if (o.isMesh) { o.castShadow = false; o.receiveShadow = false; } });
-          loadedWeaponCache.set(weaponId, root);
-          attach(root);
-        }))
-        .catch(() => showToast('⚠️ تعذّر تحميل ملف السلاح (ارفعها على GitHub Pages)'));
+          wrap.add(root);
+          loadedWeaponCache.set(weaponId, wrap);
+          attach(wrap);
+        }, err => { console.warn('Weapon GLB parse error:', w.name, err); showToast('⚠️ خطأ في قراءة سلاح: ' + w.name); }))
+        .catch(err => { console.warn('Weapon fetch error:', w.file, err); showToast('⚠️ لم يتم العثور على ملف السلاح: ' + w.name); });
     }
   }
 
@@ -6435,9 +6555,14 @@
         const e = enemies.pop();
         if (e && e.mesh) scene.remove(e.mesh);
       }
+      for (let pi = projectiles.length - 1; pi >= 0; pi--) {
+        if (projectiles[pi] && projectiles[pi].mesh) scene.remove(projectiles[pi].mesh);
+        projectiles.splice(pi, 1);
+      }
       if (state.currentCar) exitCar();
     } catch (e) { console.warn('resetAllModesCleanly warn:', e); }
   }
 
-  buildWorld(); buildMiragePrison(); buildIronCageArena(); spawnInitialCars(); spawnExtraStreetPedestrians(24); loadEmbeddedRealCars(); spawnPedestrians(); renderHotbar(); applyEnvironment(); requestAnimationFrame(animate);
+  buildWorld(); buildMiragePrison(); buildIronCageArena(); spawnInitialCars();
+  setTimeout(() => { if (typeof selectSlot === 'function') selectSlot(0); }, 200); spawnExtraStreetPedestrians(24); loadEmbeddedRealCars(); spawnPedestrians(); renderHotbar(); applyEnvironment(); requestAnimationFrame(animate);
 })();
